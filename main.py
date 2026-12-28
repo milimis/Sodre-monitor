@@ -2,6 +2,7 @@ import csv
 import os
 import re
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from typing import Literal, Optional
 from dateutil import parser
 import feedparser
@@ -9,8 +10,7 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
-CSV_PATH = "data/menciones_sodre_2026.csv"
-ANO_OBJETIVO = 2026
+ZONA_MONTEVIDEO = ZoneInfo("America/Montevideo")
 
 # ==========================================
 # 1. ESQUEMA ESTRUCTURADO PARA GEMINI
@@ -176,10 +176,10 @@ def evaluar_mencion(titulo: str, cuerpo: str):
 
     return False, None, []
 
-def obtener_enlaces_existentes():
-    if not os.path.exists(CSV_PATH):
+def obtener_enlaces_existentes(csv_path):
+    if not os.path.exists(csv_path):
         return set()
-    with open(CSV_PATH, mode="r", encoding="utf-8") as f:
+    with open(csv_path, mode="r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         return {fila.get("enlace", "") for fila in reader}
 
@@ -206,8 +206,11 @@ def clasificar_con_gemini(client: genai.Client, titulo: str, texto: str) -> Opti
 # 4. EJECUCIÓN PRINCIPAL
 # ==========================================
 def main():
+    ano_objetivo = datetime.now(ZONA_MONTEVIDEO).year
+    csv_path = f"data/menciones_sodre_{ano_objetivo}.csv"
+    print(f"Monitoreando el año {ano_objetivo} ({csv_path})")
     os.makedirs("data", exist_ok=True)
-    enlaces_previos = obtener_enlaces_existentes()
+    enlaces_previos = obtener_enlaces_existentes(csv_path)
     api_key = os.environ.get("GEMINI_API_KEY")
     client = genai.Client(api_key=api_key)
     nuevas_filas = []
@@ -218,7 +221,7 @@ def main():
         "obra_mencionada", "resumen_gemini", "keywords_detectadas"
     ]
 
-    escribir_cabecera = not os.path.exists(CSV_PATH) or os.path.getsize(CSV_PATH) == 0
+    escribir_cabecera = not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0
 
     for medio, url in FEEDS.items():
         print(f"Escaneando feed: {medio}...")
@@ -238,8 +241,14 @@ def main():
                 elif hasattr(entry, "updated"):
                     fecha = parser.parse(entry.updated)
 
-                if fecha and fecha.year != ANO_OBJETIVO:
-                    continue
+                if fecha:
+                    # Las fechas sin zona explícita se interpretan en la hora local.
+                    if fecha.tzinfo is None:
+                        fecha = fecha.replace(tzinfo=ZONA_MONTEVIDEO)
+                    else:
+                        fecha = fecha.astimezone(ZONA_MONTEVIDEO)
+                    if fecha.year != ano_objetivo:
+                        continue
 
                 es_relevante, nivel, matches = evaluar_mencion(titulo, resumen)
                 if es_relevante:
@@ -265,13 +274,13 @@ def main():
             print(f"Error procesando {medio}: {e}")
 
     if nuevas_filas:
-        with open(CSV_PATH, mode="a", newline="", encoding="utf-8") as f:
+        with open(csv_path, mode="a", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=columnas)
             if escribir_cabecera:
                 writer.writeheader()
             for r in nuevas_filas:
                 writer.writerow(r)
-        print(f"\nÉxito: Se indexaron y guardaron {len(nuevas_filas)} menciones en {CSV_PATH}.")
+        print(f"\nÉxito: Se indexaron y guardaron {len(nuevas_filas)} menciones en {csv_path}.")
     else:
         print("\nNo se encontraron noticias nuevas en esta ejecución.")
 
